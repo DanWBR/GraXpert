@@ -114,8 +114,20 @@ def denoise(image, ai_path, strength, batch_size=4, window_size=256, stride=128,
 
         input_tiles = np.array(input_tiles)
 
+        # FP16/INT8-aware input cast. The original code hardcoded
+        # float32 and crashed on alternate-precision models. See
+        # background_extraction.py for the same pattern. Cast the
+        # output back to float32 because the downstream blend math
+        # (mad, median) is float32-only.
+        input_dtype = session.get_inputs()[0].type
+        if input_dtype == "tensor(float16)":
+            input_tiles_rt = input_tiles.astype(np.float16)
+        else:
+            input_tiles_rt = input_tiles
+
         output_tiles = []
-        session_result = session.run(None, {"gen_input_image": input_tiles})[0]
+        session_result = session.run(None, {"gen_input_image": input_tiles_rt})[0]
+        session_result = session_result.astype(np.float32)
         for e in session_result:
             output_tiles.append(e)
 

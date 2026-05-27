@@ -44,10 +44,17 @@ os.makedirs(denoise_ai_models_dir, exist_ok=True)
 def list_remote_versions(bucket_name):
     if client is None:
         return []
+    # Bail out cleanly on misconfigured / empty bucket names instead
+    # of letting the minio iterator throw ValueError('invalid bucket
+    # name'). Happens whenever s3_secrets is present but a bucket
+    # constant is empty, and floods the log with tracebacks the user
+    # cannot act on (the project's model bucket is intentionally
+    # disabled after GraXpert dropped auto-download).
+    if not bucket_name or not isinstance(bucket_name, str):
+        return []
+    versions = []
     try:
         objects = client.list_objects(bucket_name)
-        versions = []
-
         for o in objects:
             tags = client.get_object_tags(o.bucket_name, o.object_name)
             if tags is not None and "ai-version" in tags:
@@ -58,21 +65,41 @@ def list_remote_versions(bucket_name):
                         "version": tags["ai-version"],
                     }
                 )
-        return versions
-
+    except ValueError as e:
+        # invalid bucket name and friends are config-time issues;
+        # don't poison the log with full tracebacks.
+        logging.debug(f"list_remote_versions({bucket_name}): {e}")
     except Exception as e:
         logging.exception(e)
-    finally:
-        return versions
+    return versions
 
 
 def list_local_versions(ai_models_dir):
     try:
-        model_dirs = [
-            {"path": os.path.join(ai_models_dir, f), "version": f}
-            for f in os.listdir(ai_models_dir)
-            if re.search(r"\d\.\d\.\d", f) and len(os.listdir(os.path.join(ai_models_dir, f))) > 0  # match semantic version
-        ]
+        model_dirs = []
+        for f in os.listdir(ai_models_dir):
+            full = os.path.join(ai_models_dir, f)
+            if not os.path.isdir(full):
+                continue
+            if len(os.listdir(full)) == 0:
+                continue
+            # The dir name must parse as a PEP 440 version, otherwise
+            # downstream sorts (collect_available_versions) crash and
+            # the entire local model list is lost. This means dirs like
+            # '2.0.0-fp16' or '1.0.1-int8', which sometimes ship in
+            # alternate-precision model bundles, are silently skipped
+            # here instead of poisoning the whole pipeline.
+            try:
+                version.parse(f)
+            except version.InvalidVersion:
+                logging.debug(f"Skipping non-PEP440 model dir: {f}")
+                continue
+            # Still require a semver-ish shape (3 dotted numbers) so we
+            # don't accidentally pick up dirs like 'tmp' or '1' that
+            # parse but aren't real version dirs.
+            if not re.search(r"\d+\.\d+\.\d+", f):
+                continue
+            model_dirs.append({"path": full, "version": f})
         return model_dirs
     except Exception as e:
         logging.exception(e)

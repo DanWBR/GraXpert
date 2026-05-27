@@ -77,7 +77,18 @@ def extract_background(in_imarray, background_points, interpolation_type, smooth
         logging.info(f"Providers : {providers}")
         logging.info(f"Used providers : {session.get_providers()}")
 
-        background = session.run(None, {"gen_input_image": np.expand_dims(imarray_shrink, axis=0)})[0][0]
+        # FP16/INT8-aware input cast. Original code hardcoded float32,
+        # which crashed with `tensor(float16), got: tensor(float)` on
+        # alternate-precision models. We probe the model's declared
+        # input dtype and cast accordingly, then cast the output back
+        # to float32 so the (background / 0.04 * mad + median) math
+        # below stays in the precision the rest of the pipeline expects.
+        input_dtype = session.get_inputs()[0].type
+        input_array = np.expand_dims(imarray_shrink, axis=0)
+        if input_dtype == "tensor(float16)":
+            input_array = input_array.astype(np.float16)
+        background = session.run(None, {"gen_input_image": input_array})[0][0]
+        background = background.astype(np.float32)
 
         background = background / 0.04 * mad + median
 

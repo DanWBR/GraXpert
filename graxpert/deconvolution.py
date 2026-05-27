@@ -129,10 +129,34 @@ def deconvolve(image, ai_path, strength, psfsize, batch_size=4, window_size=512,
         sigma = np.full(shape=(input_tiles.shape[0], 1), fill_value=psfsize, dtype=np.float32)
         strenght_p = np.full(shape=(input_tiles.shape[0], 1), fill_value=strength, dtype=np.float32)
         conds = np.concatenate([sigma, strenght_p], axis=-1)
-        if type == "Obj" and "1.0.0" in ai_path:
-            session_result = session.run(None, {"gen_input_image": input_tiles, "sigma": sigma, "strenght": strenght_p})[0]
+
+        # FP16/INT8-aware input cast. Same pattern as the BGE +
+        # denoise pipelines. Decon takes auxiliary scalar inputs
+        # (sigma + strenght/params) which must match the same dtype.
+        input_dtype = session.get_inputs()[0].type
+        if input_dtype == "tensor(float16)":
+            input_tiles_rt = input_tiles.astype(np.float16)
+            sigma_rt = sigma.astype(np.float16)
+            strenght_rt = strenght_p.astype(np.float16)
+            conds_rt = conds.astype(np.float16)
         else:
-            session_result = session.run(None, {"gen_input_image": input_tiles, "params": conds})[0]
+            input_tiles_rt = input_tiles
+            sigma_rt = sigma
+            strenght_rt = strenght_p
+            conds_rt = conds
+
+        # Pick the input dict schema from what the model actually
+        # declares as inputs instead of doing a fragile string-match
+        # on the path. The original `if type == "Obj" and "1.0.0" in
+        # ai_path` broke as soon as users renamed model dirs (e.g. to
+        # work around the PEP 440 parser issue) or stored alternate
+        # precision variants with non-standard dir names.
+        input_names = {i.name for i in session.get_inputs()}
+        if "sigma" in input_names and "strenght" in input_names:
+            session_result = session.run(None, {"gen_input_image": input_tiles_rt, "sigma": sigma_rt, "strenght": strenght_rt})[0]
+        else:
+            session_result = session.run(None, {"gen_input_image": input_tiles_rt, "params": conds_rt})[0]
+        session_result = session_result.astype(np.float32)
         for e in session_result:
             output_tiles.append(e)
 
